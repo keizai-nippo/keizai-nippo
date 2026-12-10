@@ -222,7 +222,7 @@ async function mofPoints(ctx) {
   const points = Object.entries(merged)
     .sort((a, b) => (a[0] < b[0] ? -1 : 1))
     .slice(-300)
-    .map(([day, v]) => ({ t: Date.parse(`${day}T00:00:00Z`), c: v }));
+    .map(([day, v]) => ({ t: Date.parse(`${day}T00:00:00+09:00`), c: v }));
   if (!points.length) throw new Error("MOF empty");
   cachePut(ctx, key, { points }, MOF_TTL_S);
   return points;
@@ -798,7 +798,7 @@ function freshnessTick() {
 
 function poll() {
   state.lastPollAt = Date.now();
-  var url = "/api/quotes" + (state.watch.length
+  var url = "api/quotes" + (state.watch.length
     ? "?symbols=" + encodeURIComponent(state.watch.map(function (w) { return w.symbol; }).join(","))
     : "");
   fetch(url, { signal: AbortSignal.timeout(15000) })
