@@ -444,7 +444,11 @@ const HTML = `<!DOCTYPE html>
   .card { background:var(--surface); border:1px solid var(--border);
           border-radius:10px; overflow:hidden; }
   .card.selected { border-color:var(--accent); }
-  .card.dragging { opacity:.55; outline:2px dashed var(--accent); outline-offset:-2px; }
+  .card.dragging { position:fixed; z-index:50; margin:0; pointer-events:none;
+                   opacity:.92; outline:2px solid var(--accent); outline-offset:-2px;
+                   box-shadow:0 10px 28px rgba(0,0,0,.55); }
+  .card-placeholder { border:2px dashed var(--accent); border-radius:10px;
+                      background:rgba(232,163,61,.08); }
   .drag-handle { cursor:grab; color:var(--dim); font-size:13px; line-height:1;
                  padding:2px 3px; touch-action:none; user-select:none;
                  -webkit-user-select:none; flex:none; }
@@ -714,6 +718,10 @@ function extremeLabel(text, px, py, W, plotH, color, isHigh) {
 // ---- drag reorder (handle only, pointer events: mouse + touch) ----
 // Fixed grid order persists in localStorage "cf-monitor-order" (key array).
 // Watchlist order is state.watch itself, persisted with the watchlist.
+// The dragged card becomes a fixed-position ghost that follows the pointer;
+// a dashed placeholder holds the would-be slot in the grid. (Moving the
+// card itself between slots made it jump away from the cursor and the
+// other cards flip-flop around the boundary -- unreadable.)
 function attachDrag(handle, el) {
   handle.addEventListener("click", function (ev) { ev.stopPropagation(); });
   handle.addEventListener("pointerdown", function (ev) {
@@ -722,48 +730,84 @@ function attachDrag(handle, el) {
     ev.stopPropagation();
     var grid = el.parentNode;
     var startX = ev.clientX, startY = ev.clientY, active = false;
+    var placeholder = null, origNext = null;
+    // Grab offset from pointerdown, so the handle stays under the cursor
+    // even when the first pointermove already travelled far (fast flick /
+    // coalesced events); measuring at activation would leave a huge lag.
+    var r0 = el.getBoundingClientRect();
+    var grabDX = startX - r0.left, grabDY = startY - r0.top;
     try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
-    function onMove(mv) {
-      if (!active) {
-        if (Math.abs(mv.clientX - startX) + Math.abs(mv.clientY - startY) < 6) return;
-        active = true;
-        state.dragging = true;
-        if (state.detail) closeDetail(); // detail element would orphan mid-drag
-        el.classList.add("dragging");
-        document.body.classList.add("drag-active");
-      }
-      mv.preventDefault();
-      // Live reorder: insert before the first card that reads after the pointer.
-      var cards = grid.querySelectorAll(".card:not(.dragging)");
+    function activate(mv) {
+      active = true;
+      state.dragging = true;
+      if (state.detail) closeDetail(); // detail element would orphan mid-drag
+      origNext = el.nextSibling;
+      var r = el.getBoundingClientRect();
+      placeholder = document.createElement("div");
+      placeholder.className = "card-placeholder";
+      placeholder.style.height = r.height + "px";
+      grid.insertBefore(placeholder, el);
+      el.classList.add("dragging");
+      el.style.width = r.width + "px";
+      el.style.left = r.left + "px";
+      el.style.top = r.top + "px";
+      document.body.appendChild(el);
+      document.body.classList.add("drag-active");
+    }
+    function movePlaceholder(mv) {
+      // Insert the placeholder before the first card that reads after the
+      // pointer. The 4px dead zone keeps it from flip-flopping when the
+      // pointer sits on a boundary and the grid reflows under it.
+      var cards = grid.querySelectorAll(".card");
       var before = null;
       for (var i = 0; i < cards.length; i++) {
         var r = cards[i].getBoundingClientRect();
-        if (mv.clientY < r.top ||
-            (mv.clientY <= r.bottom && mv.clientX < r.left + r.width / 2)) {
+        if (mv.clientY < r.top - 4 ||
+            (mv.clientY <= r.bottom && mv.clientX < r.left + r.width / 2 - 4)) {
           before = cards[i];
           break;
         }
       }
-      if (before) grid.insertBefore(el, before);
-      else grid.appendChild(el);
-      // Edge autoscroll so long grids stay reachable.
+      if (before) { if (placeholder.nextSibling !== before) grid.insertBefore(placeholder, before); }
+      else if (placeholder !== grid.lastChild) grid.appendChild(placeholder);
+    }
+    function onMove(mv) {
+      if (!active) {
+        if (Math.abs(mv.clientX - startX) + Math.abs(mv.clientY - startY) < 6) return;
+        activate(mv);
+      }
+      mv.preventDefault();
+      el.style.left = (mv.clientX - grabDX) + "px";
+      el.style.top = (mv.clientY - grabDY) + "px";
+      // Edge autoscroll so long grids stay reachable. Scroll first so the
+      // placeholder calculation below uses post-scroll card positions.
       if (mv.clientY < 60) window.scrollBy(0, -12);
       else if (mv.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+      movePlaceholder(mv);
     }
-    function onUp() {
+    function finish(commit) {
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
       handle.removeEventListener("pointercancel", onUp);
+      document.removeEventListener("keydown", onKey);
       if (!active) return;
+      if (commit) grid.insertBefore(el, placeholder);
+      else if (origNext && origNext.parentNode === grid) grid.insertBefore(el, origNext);
+      else grid.appendChild(el);
+      placeholder.remove();
       el.classList.remove("dragging");
+      el.style.width = ""; el.style.left = ""; el.style.top = "";
       document.body.classList.remove("drag-active");
       state.dragging = false;
-      saveOrderFromDom(grid);
+      if (commit) saveOrderFromDom(grid);
       Object.values(state.quotes).forEach(drawMini); // widths may have changed
     }
+    function onUp() { finish(true); }
+    function onKey(ke) { if (ke.key === "Escape") finish(false); }
     handle.addEventListener("pointermove", onMove);
     handle.addEventListener("pointerup", onUp);
     handle.addEventListener("pointercancel", onUp);
+    document.addEventListener("keydown", onKey);
   });
 }
 function saveOrderFromDom(grid) {
