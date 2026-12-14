@@ -729,14 +729,19 @@ function attachDrag(handle, el) {
     ev.preventDefault();
     ev.stopPropagation();
     var grid = el.parentNode;
-    var startX = ev.clientX, startY = ev.clientY, active = false;
+    var startX = ev.clientX, startY = ev.clientY, active = false, done = false;
+    var pointerId = ev.pointerId;
     var placeholder = null, origNext = null;
     // Grab offset from pointerdown, so the handle stays under the cursor
     // even when the first pointermove already travelled far (fast flick /
     // coalesced events); measuring at activation would leave a huge lag.
     var r0 = el.getBoundingClientRect();
     var grabDX = startX - r0.left, grabDY = startY - r0.top;
-    try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+    // NOTE: move/up are listened for on window, NOT via pointer capture on
+    // the handle. Activation moves the card to <body> and gives it
+    // pointer-events:none; either can drop the handle's pointer capture,
+    // after which handle listeners never see another move/up and the ghost
+    // freezes mid-drag (2026-12-14 bug). Window listeners always fire.
     function activate(mv) {
       active = true;
       state.dragging = true;
@@ -772,6 +777,7 @@ function attachDrag(handle, el) {
       else if (placeholder !== grid.lastChild) grid.appendChild(placeholder);
     }
     function onMove(mv) {
+      if (mv.pointerId !== pointerId) return;
       if (!active) {
         if (Math.abs(mv.clientX - startX) + Math.abs(mv.clientY - startY) < 6) return;
         activate(mv);
@@ -786,9 +792,12 @@ function attachDrag(handle, el) {
       movePlaceholder(mv);
     }
     function finish(commit) {
-      handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onUp);
-      handle.removeEventListener("pointercancel", onUp);
+      if (done) return;
+      done = true;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
       document.removeEventListener("keydown", onKey);
       if (!active) return;
       if (commit) grid.insertBefore(el, placeholder);
@@ -802,11 +811,14 @@ function attachDrag(handle, el) {
       if (commit) saveOrderFromDom(grid);
       Object.values(state.quotes).forEach(drawMini); // widths may have changed
     }
-    function onUp() { finish(true); }
+    function onUp(up) { if (up.pointerId === pointerId) finish(true); }
+    function onCancel(up) { if (up.pointerId === pointerId) finish(false); }
+    function onBlur() { finish(false); }
     function onKey(ke) { if (ke.key === "Escape") finish(false); }
-    handle.addEventListener("pointermove", onMove);
-    handle.addEventListener("pointerup", onUp);
-    handle.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
     document.addEventListener("keydown", onKey);
   });
 }
