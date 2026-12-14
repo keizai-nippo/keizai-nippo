@@ -444,6 +444,12 @@ const HTML = `<!DOCTYPE html>
   .card { background:var(--surface); border:1px solid var(--border);
           border-radius:10px; overflow:hidden; }
   .card.selected { border-color:var(--accent); }
+  .card.dragging { opacity:.55; outline:2px dashed var(--accent); outline-offset:-2px; }
+  .drag-handle { cursor:grab; color:var(--dim); font-size:13px; line-height:1;
+                 padding:2px 3px; touch-action:none; user-select:none;
+                 -webkit-user-select:none; flex:none; }
+  .drag-handle:active { cursor:grabbing; color:var(--accent); }
+  body.drag-active { user-select:none; -webkit-user-select:none; }
   .card-head { padding:6px 10px 0; cursor:pointer; }
   .row1 { display:flex; align-items:center; gap:6px; }
   .name { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden;
@@ -504,6 +510,7 @@ const HTML = `<!DOCTYPE html>
   <span id="clockWrap"><span id="dot"></span><span>最終更新</span>
     <span id="clock" class="mono">--:--:--</span></span>
   <button id="refreshBtn">今すぐ更新</button>
+  <button id="resetOrderBtn" title="カードの並び順を初期状態に戻す">並びリセット</button>
 </header>
 <div id="banner">接続エラー: 最後のデータを表示中（自動再試行中）</div>
 <main>
@@ -537,13 +544,23 @@ var state = {
   lastPollAt: 0,
   payloadStale: false,
   detail: null,      // {key, range, points, el, geom}
-  timer: null
+  timer: null,
+  savedOrder: null,  // fixed-grid key order from localStorage (null = default)
+  defaultOrder: [],  // fixed keys in server order, learned on first poll
+  dragging: false
 };
 try {
   var p = localStorage.getItem("cf-monitor-period");
   if (p === "1d" || p === "1mo" || p === "1y") state.period = p;
   var iv = localStorage.getItem("cf-monitor-interval");
   if (iv !== null && [0, 60, 180, 300].indexOf(Number(iv)) >= 0) state.intervalSec = Number(iv);
+  var oRaw = localStorage.getItem("cf-monitor-order");
+  if (oRaw) {
+    var parsedOrder = JSON.parse(oRaw);
+    if (Array.isArray(parsedOrder)) state.savedOrder = parsedOrder.filter(function (k) {
+      return typeof k === "string";
+    });
+  }
   var wRaw = localStorage.getItem("cf-monitor-watchlist");
   if (wRaw === null) {
     state.watch = DEFAULT_WATCH.map(function (s) { return { symbol: s, name: s }; });
@@ -694,12 +711,135 @@ function extremeLabel(text, px, py, W, plotH, color, isHigh) {
     '" font-family="ui-monospace,monospace">' + esc(text) + "</text>";
 }
 
+// ---- drag reorder (handle only, pointer events: mouse + touch) ----
+// Fixed grid order persists in localStorage "cf-monitor-order" (key array).
+// Watchlist order is state.watch itself, persisted with the watchlist.
+function attachDrag(handle, el) {
+  handle.addEventListener("click", function (ev) { ev.stopPropagation(); });
+  handle.addEventListener("pointerdown", function (ev) {
+    if (ev.button != null && ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var grid = el.parentNode;
+    var startX = ev.clientX, startY = ev.clientY, active = false;
+    try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+    function onMove(mv) {
+      if (!active) {
+        if (Math.abs(mv.clientX - startX) + Math.abs(mv.clientY - startY) < 6) return;
+        active = true;
+        state.dragging = true;
+        if (state.detail) closeDetail(); // detail element would orphan mid-drag
+        el.classList.add("dragging");
+        document.body.classList.add("drag-active");
+      }
+      mv.preventDefault();
+      // Live reorder: insert before the first card that reads after the pointer.
+      var cards = grid.querySelectorAll(".card:not(.dragging)");
+      var before = null;
+      for (var i = 0; i < cards.length; i++) {
+        var r = cards[i].getBoundingClientRect();
+        if (mv.clientY < r.top ||
+            (mv.clientY <= r.bottom && mv.clientX < r.left + r.width / 2)) {
+          before = cards[i];
+          break;
+        }
+      }
+      if (before) grid.insertBefore(el, before);
+      else grid.appendChild(el);
+      // Edge autoscroll so long grids stay reachable.
+      if (mv.clientY < 60) window.scrollBy(0, -12);
+      else if (mv.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+    }
+    function onUp() {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      if (!active) return;
+      el.classList.remove("dragging");
+      document.body.classList.remove("drag-active");
+      state.dragging = false;
+      saveOrderFromDom(grid);
+      Object.values(state.quotes).forEach(drawMini); // widths may have changed
+    }
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  });
+}
+function saveOrderFromDom(grid) {
+  var keys = [];
+  grid.querySelectorAll(".card").forEach(function (c) {
+    keys.push(c.getAttribute("data-key"));
+  });
+  if (grid.id === "grid") {
+    state.savedOrder = keys;
+    try { localStorage.setItem("cf-monitor-order", JSON.stringify(keys)); } catch (e) {}
+  } else if (grid.id === "watchGrid") {
+    var bySym = {};
+    state.watch.forEach(function (w) { bySym[w.symbol] = w; });
+    var next = [];
+    keys.forEach(function (k) {
+      var sym = k.indexOf("w:") === 0 ? k.slice(2) : k;
+      if (bySym[sym]) { next.push(bySym[sym]); delete bySym[sym]; }
+    });
+    Object.values(bySym).forEach(function (w) { next.push(w); });
+    state.watch = next;
+    saveWatch();
+  }
+}
+// Re-apply saved order after each poll (cells are created in server order).
+function applyOrder() {
+  if (state.dragging) return;
+  var grid = document.getElementById("grid");
+  if (state.savedOrder && state.savedOrder.length) {
+    var rank = {};
+    state.savedOrder.forEach(function (k, i) { rank[k] = i; });
+    var cards = Array.prototype.slice.call(grid.querySelectorAll(".card"));
+    cards.sort(function (a, b) {
+      var ra = rank[a.getAttribute("data-key")], rb = rank[b.getAttribute("data-key")];
+      return (ra == null ? 999 : ra) - (rb == null ? 999 : rb);
+    });
+    cards.forEach(function (c) { grid.appendChild(c); });
+  }
+  var watchGrid = document.getElementById("watchGrid");
+  state.watch.forEach(function (w) {
+    var refs = state.cells["w:" + w.symbol];
+    if (refs) watchGrid.appendChild(refs.el);
+  });
+  // Detail panel must stay directly under its card.
+  if (state.detail) {
+    var drefs = state.cells[state.detail.key];
+    if (drefs) drefs.el.after(state.detail.el);
+  }
+}
+function resetOrder() {
+  state.savedOrder = null;
+  try { localStorage.removeItem("cf-monitor-order"); } catch (e) {}
+  var grid = document.getElementById("grid");
+  state.defaultOrder.forEach(function (k) {
+    var refs = state.cells[k];
+    if (refs) grid.appendChild(refs.el);
+  });
+  // Watchlist: initial five first (in default order), extras keep current order.
+  var rank = {};
+  DEFAULT_WATCH.forEach(function (s, i) { rank[s] = i; });
+  state.watch = state.watch.slice().sort(function (a, b) {
+    var ra = rank[a.symbol], rb = rank[b.symbol];
+    return (ra == null ? 999 : ra) - (rb == null ? 999 : rb);
+  });
+  saveWatch();
+  applyOrder();
+  Object.values(state.quotes).forEach(drawMini);
+}
+
 function makeCell(q, container) {
   var el = document.createElement("div");
   el.className = "card";
+  el.setAttribute("data-key", q.key);
   el.innerHTML =
     '<div class="card-head">' +
-      '<div class="row1"><span class="name"></span><span class="group"></span>' +
+      '<div class="row1"><span class="drag-handle" title="ドラッグで並び替え">⠿</span>' +
+      '<span class="name"></span><span class="group"></span>' +
       '<span class="spacer"></span><button class="chip">詳細›</button>' +
       (q.watch ? '<button class="remove" title="削除">×</button>' : "") + "</div>" +
       '<div class="row2"><span class="price mono"></span>' +
@@ -715,6 +855,7 @@ function makeCell(q, container) {
     change: el.querySelector(".change"), asof: el.querySelector(".asof"),
     chart: el.querySelector(".chart")
   };
+  attachDrag(el.querySelector(".drag-handle"), el);
   el.querySelector(".card-head").addEventListener("click", function () { toggleDetail(q.key); });
   refs.chart.addEventListener("click", function () { toggleDetail(q.key); });
   var rm = el.querySelector(".remove");
@@ -810,6 +951,12 @@ function poll() {
         state.quotes[q.key] = q;
         renderQuote(q);
       });
+      if (!state.defaultOrder.length) {
+        state.defaultOrder = (j.quotes || [])
+          .filter(function (q) { return !q.watch; })
+          .map(function (q) { return q.key; });
+      }
+      applyOrder();
       renderHeader();
       if (state.detail && (state.detail.range === "1d" || state.detail.range === "5d")) {
         loadDetail(state.detail.range, true);
@@ -896,6 +1043,7 @@ document.getElementById("intervalBtns").addEventListener("click", function (ev) 
   schedule();
 });
 document.getElementById("refreshBtn").addEventListener("click", poll);
+document.getElementById("resetOrderBtn").addEventListener("click", resetOrder);
 
 // ---- detail (inline, full width under the card; candlesticks, yields line) ----
 function toggleDetail(key) {
