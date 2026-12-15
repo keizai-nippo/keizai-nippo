@@ -12,7 +12,15 @@
   h1 { font-size:17px; margin:0 8px 0 0; }
   .sub { font-size:12px; color:#8a94a0; }
   .controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; }
-  input[type=text] { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 10px; font-size:14px; width:190px; }
+  input[type=text] { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 10px; font-size:14px; width:230px; }
+  .ticker-wrap { position:relative; }
+  #candidates { position:absolute; top:calc(100% + 4px); left:0; width:320px; max-height:360px; overflow:auto; background:#171c22; border:1px solid #2b333d; border-radius:8px; box-shadow:0 14px 36px rgba(0,0,0,.55); z-index:60; display:none; }
+  #candidates.open { display:block; }
+  .cand { display:flex; gap:10px; align-items:baseline; width:100%; text-align:left; border:none; border-radius:0; padding:8px 10px; background:none; }
+  .cand:hover, .cand.active { background:#232a31; border:none; }
+  .cand-label { font-size:13px; }
+  .cand-symbol { margin-left:auto; font-size:11px; color:#8a94a0; white-space:nowrap; }
+  .cand-empty { padding:9px 10px; font-size:12px; color:#8a94a0; }
   button { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; }
   button:hover { border-color:#e8a33d; }
   button.active { background:#e8a33d; color:#0b0e11; border-color:#e8a33d; font-weight:bold; }
@@ -43,14 +51,17 @@
   <span class="sub">TradingView埋め込み版（検証用）</span>
   <div class="controls">
     <div class="periods" id="periods"></div>
-    <input type="text" id="ticker" placeholder="例 NASDAQ:NVDA / TSE:7203">
+    <div class="ticker-wrap">
+      <input type="text" id="ticker" placeholder="銘柄名・コード・ティッカーで検索" autocomplete="off">
+      <div id="candidates" role="listbox"></div>
+    </div>
     <button id="add">追加</button>
     <button id="reset" title="追加した銘柄も含め、デフォルトの銘柄・並びに戻す">全リセット</button>
   </div>
 </header>
 <div id="grid"></div>
 <footer>
-  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。ティッカーはTradingView表記で入力してください（指数はSPXのように取引所接頭辞なしが表示されやすいようです）。並び順・銘柄・期間はこのブラウザに保存されます。
+  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。銘柄名・証券コード・ティッカーで候補検索できます（候補は自前のよく使う銘柄リストです）。候補にない銘柄はTradingView表記で直接入力してください（指数はSPXのように取引所接頭辞なしが表示されやすいようです）。並び順・銘柄・期間はこのブラウザに保存されます。
 </footer>
 <script>
 (function () {
@@ -81,6 +92,107 @@
     "NYMEX:CL1!": "USOIL",
     "CL1!": "USOIL"
   };
+
+  // 候補リスト（自前・静的）。TradingViewの検索APIは外部から使えないため、
+  // よく使う銘柄だけを内蔵し、銘柄名・コード・ティッカーで引けるようにする。
+  // 表示できないと本人確認済みのもの（金利・NDX・200A・NIFTY・DXY）は入れない。
+  var CANDIDATES = [
+    // 指数・デフォルト
+    ["日経平均", "NK225", "nikkei にっけい"],
+    ["S&P 500", "SPX", "sp500 えすあんどぴー"],
+    ["NYダウ", "DJI", "dow だう"],
+    ["SOX（SOXX）", "SOXX", "sox 半導体 はんどうたい"],
+    ["VIX", "VIX", "びっくす きょうふ"],
+    ["日経225先物", "OSE:NK2251!", "nikkei futures さきもの"],
+    // 為替
+    ["ドル円", "FX:USDJPY", "usdjpy どるえん"],
+    ["ユーロ円", "FX:EURJPY", "eurjpy ゆーろえん"],
+    ["ポンド円", "FX:GBPJPY", "gbpjpy ぽんどえん"],
+    ["豪ドル円", "FX:AUDJPY", "audjpy ごうどる"],
+    ["ユーロドル", "FX:EURUSD", "eurusd"],
+    ["ポンドドル", "FX:GBPUSD", "gbpusd"],
+    ["豪ドル米ドル", "FX:AUDUSD", "audusd"],
+    // 商品・暗号資産
+    ["金", "TVC:GOLD", "gold きん"],
+    ["WTI原油", "USOIL", "oil げんゆ"],
+    ["ビットコイン", "BITSTAMP:BTCUSD", "btc びっとこいん"],
+    ["イーサリアム", "BITSTAMP:ETHUSD", "eth いーさ"],
+    ["XRP", "BITSTAMP:XRPUSD", "xrp りっぷる"],
+    ["ソラナ", "BITSTAMP:SOLUSD", "sol そらな"],
+    // 米国ETF
+    ["SPY（S&P500 ETF）", "SPY", "spy"],
+    ["QQQ（ナスダック100 ETF）", "QQQ", "qqq なすだっく"],
+    ["DIA（NYダウ ETF）", "DIA", "dia"],
+    ["IWM（ラッセル2000 ETF）", "IWM", "iwm らっせる"],
+    ["SMH（半導体 ETF）", "SMH", "smh はんどうたい"],
+    ["GLD（金 ETF）", "GLD", "gld きん"],
+    ["TLT（米長期国債 ETF）", "TLT", "tlt さいけん"],
+    // 米国個別株
+    ["Apple", "NASDAQ:AAPL", "aapl あっぷる"],
+    ["Microsoft", "NASDAQ:MSFT", "msft まいくろそふと"],
+    ["NVIDIA", "NASDAQ:NVDA", "nvda えぬびでぃあ"],
+    ["Amazon", "NASDAQ:AMZN", "amzn あまぞん"],
+    ["Alphabet（Google）", "NASDAQ:GOOGL", "googl goog ぐーぐる"],
+    ["Meta", "NASDAQ:META", "meta めた"],
+    ["Tesla", "NASDAQ:TSLA", "tsla てすら"],
+    ["Broadcom", "NASDAQ:AVGO", "avgo ぶろーどこむ"],
+    ["AMD", "NASDAQ:AMD", "amd"],
+    ["Intel", "NASDAQ:INTC", "intc いんてる"],
+    ["Micron", "NASDAQ:MU", "mu まいくろん"],
+    ["Palantir", "NASDAQ:PLTR", "pltr ぱらんてぃあ"],
+    ["Netflix", "NASDAQ:NFLX", "nflx ねっとふりっくす"],
+    ["Salesforce", "NYSE:CRM", "crm せーるすふぉーす"],
+    ["JPMorgan", "NYSE:JPM", "jpm"],
+    ["Berkshire Hathaway", "NYSE:BRK.B", "brk ばーくしゃいあ"],
+    ["Exxon Mobil", "NYSE:XOM", "xom えくそん"],
+    ["Walmart", "NASDAQ:WMT", "wmt わるまーと"],
+    ["Costco", "NASDAQ:COST", "cost こすとこ"],
+    ["Eli Lilly", "NYSE:LLY", "lly いーらいりりー"],
+    ["Visa", "NYSE:V", "visa びざ"],
+    ["Mastercard", "NYSE:MA", "mastercard ますたーかーど"],
+    ["TSMC（ADR）", "NYSE:TSM", "tsm tsmc たいわん"],
+    ["ASML（ADR）", "NASDAQ:ASML", "asml"],
+    ["Arm", "NASDAQ:ARM", "arm あーむ"],
+    ["Coinbase", "NASDAQ:COIN", "coin こいんべーす"],
+    ["MicroStrategy", "NASDAQ:MSTR", "mstr"],
+    // 日本個別株
+    ["トヨタ自動車", "TSE:7203", "7203 toyota とよた"],
+    ["ソニーグループ", "TSE:6758", "6758 sony そにー"],
+    ["ソフトバンクグループ", "TSE:9984", "9984 softbank そふとばんく"],
+    ["東京エレクトロン", "TSE:8035", "8035 tel とうきょうえれくとろん"],
+    ["キーエンス", "TSE:6861", "6861 keyence きーえんす"],
+    ["任天堂", "TSE:7974", "7974 nintendo にんてんどう"],
+    ["三菱UFJ", "TSE:8306", "8306 mufg みつびし"],
+    ["三井住友FG", "TSE:8316", "8316 smfg みついすみとも"],
+    ["みずほFG", "TSE:8411", "8411 mizuho みずほ"],
+    ["NTT", "TSE:9432", "9432 ntt"],
+    ["信越化学", "TSE:4063", "4063 しんえつ"],
+    ["日立製作所", "TSE:6501", "6501 hitachi ひたち"],
+    ["ホンダ", "TSE:7267", "7267 honda ほんだ"],
+    ["三菱商事", "TSE:8058", "8058 みつびししょうじ"],
+    ["伊藤忠商事", "TSE:8001", "8001 いとうちゅう"],
+    ["中外製薬", "TSE:4519", "4519 ちゅうがい"],
+    ["リクルート", "TSE:6098", "6098 recruit りくるーと"],
+    ["ファーストリテイリング", "TSE:9983", "9983 uniqlo ゆにくろ ふぁーすと"],
+    ["アドバンテスト", "TSE:6857", "6857 advantest あどばんてすと"],
+    ["ディスコ", "TSE:6146", "6146 disco でぃすこ"],
+    ["レーザーテック", "TSE:6920", "6920 lasertec れーざーてっく"],
+    ["三菱重工業", "TSE:7011", "7011 みつびしじゅうこう"],
+    ["IHI", "TSE:7013", "7013 ihi"],
+    ["川崎重工業", "TSE:7012", "7012 かわさきじゅうこう"],
+    ["日本製鉄", "TSE:5401", "5401 にっぽんせいてつ"],
+    ["INPEX", "TSE:1605", "1605 inpex いんぺっくす"],
+    ["東京電力HD", "TSE:9501", "9501 てぷこ とうきょうでんりょく"],
+    ["KDDI", "TSE:9433", "9433 kddi au"],
+    ["ソフトバンク", "TSE:9434", "9434 softbank そふとばんく"],
+    ["楽天グループ", "TSE:4755", "4755 rakuten らくてん"],
+    ["メルカリ", "TSE:4385", "4385 mercari めるかり"],
+    ["サンリオ", "TSE:8136", "8136 sanrio さんりお"],
+    ["オリエンタルランド", "TSE:4661", "4661 olc でぃずにー"],
+    ["フジクラ", "TSE:5803", "5803 ふじくら"],
+    ["古河電気工業", "TSE:5801", "5801 ふるかわ"],
+    ["住友電気工業", "TSE:5802", "5802 すみともでんき"]
+  ];
   var STATE_VERSION = 5;
   var PERIODS = [["1D", "1日"], ["1M", "1ヶ月"], ["3M", "3ヶ月"], ["12M", "1年"], ["60M", "5年"], ["ALL", "全期間"]];
   var LS_KEY = "tv-monitor2-state";
@@ -315,21 +427,122 @@
     });
   }
 
-  // ---- Add / reset ----
+  // ---- Add / reset + candidate search ----
   var input = document.getElementById("ticker");
+  var candBox = document.getElementById("candidates");
+  var candHits = [];
+  var candActive = -1;
+  var selected = null; // {label, symbol} chosen from candidates
+
+  function normalize(t) {
+    // カタカナ→ひらがなに寄せて「エヌビディア」でも「えぬびでぃあ」でも引けるようにする
+    return String(t || "").toLowerCase()
+      .replace(/[\u30a1-\u30f6]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0x60); })
+      .replace(/[\s　・（）()]/g, "");
+  }
+  function findCandidates(q) {
+    var nq = normalize(q);
+    if (!nq) return [];
+    return CANDIDATES.filter(function (c) {
+      return normalize(c[0]).indexOf(nq) >= 0 ||
+             normalize(c[1]).indexOf(nq) >= 0 ||
+             normalize(c[2]).indexOf(nq) >= 0;
+    }).slice(0, 12);
+  }
+  function closeCandidates() {
+    candBox.className = "";
+    candBox.innerHTML = "";
+    candHits = [];
+    candActive = -1;
+  }
+  function renderCandidates() {
+    candHits = findCandidates(input.value);
+    candActive = candHits.length ? 0 : -1;
+    candBox.innerHTML = "";
+    if (!input.value.trim()) { closeCandidates(); return; }
+    if (!candHits.length) {
+      var empty = document.createElement("div");
+      empty.className = "cand-empty";
+      empty.textContent = "候補なし。そのまま追加するとTradingView表記として扱います";
+      candBox.appendChild(empty);
+    }
+    candHits.forEach(function (c, i) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "cand" + (i === candActive ? " active" : "");
+      var lab = document.createElement("span");
+      lab.className = "cand-label";
+      lab.textContent = c[0];
+      var sym = document.createElement("span");
+      sym.className = "cand-symbol";
+      sym.textContent = c[1];
+      b.appendChild(lab);
+      b.appendChild(sym);
+      b.addEventListener("mousedown", function (e) {
+        e.preventDefault();
+        chooseCandidate(i);
+      });
+      candBox.appendChild(b);
+    });
+    candBox.className = "open";
+  }
+  function highlightCandidate() {
+    Array.prototype.forEach.call(candBox.querySelectorAll(".cand"), function (el, i) {
+      el.className = "cand" + (i === candActive ? " active" : "");
+    });
+  }
+  function chooseCandidate(i) {
+    var c = candHits[i];
+    if (!c) return;
+    selected = { label: c[0], symbol: c[1] };
+    input.value = c[1];
+    closeCandidates();
+    input.focus();
+  }
   function addTicker() {
     var v = input.value.trim().toUpperCase();
     if (!v) return;
-    var item = { label: v, symbol: v };
+    var item;
+    if (selected && selected.symbol === v) {
+      item = { label: selected.label, symbol: selected.symbol };
+    } else {
+      var exact = CANDIDATES.filter(function (c) { return c[1] === v; })[0];
+      item = exact ? { label: exact[0], symbol: exact[1] } : { label: v, symbol: v };
+    }
     state.items.push(item);
     save();
     var card = makeCard(item);
     grid.appendChild(card);
     card.scrollIntoView({ behavior: "smooth", block: "center" });
     input.value = "";
+    selected = null;
+    closeCandidates();
   }
   document.getElementById("add").addEventListener("click", addTicker);
-  input.addEventListener("keydown", function (e) { if (e.key === "Enter") addTicker(); });
+  input.addEventListener("input", function () { selected = null; renderCandidates(); });
+  input.addEventListener("focus", renderCandidates);
+  input.addEventListener("blur", function () { setTimeout(closeCandidates, 120); });
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "ArrowDown" && candHits.length) {
+      e.preventDefault();
+      candActive = Math.min(candActive + 1, candHits.length - 1);
+      highlightCandidate();
+    } else if (e.key === "ArrowUp" && candHits.length) {
+      e.preventDefault();
+      candActive = Math.max(candActive - 1, 0);
+      highlightCandidate();
+    } else if (e.key === "Enter") {
+      // 候補が出ていて、入力がまだティッカーそのものではないときは候補選択を優先
+      if (candHits.length && candActive >= 0 && input.value.trim().toUpperCase() !== candHits[candActive][1]) {
+        e.preventDefault();
+        chooseCandidate(candActive);
+      } else {
+        addTicker();
+      }
+    } else if (e.key === "Escape") {
+      closeCandidates();
+    }
+  });
   document.getElementById("reset").addEventListener("click", function () {
     state.items = DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; });
     save();
