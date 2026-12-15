@@ -522,7 +522,19 @@
   input.addEventListener("input", function () { selected = null; renderCandidates(); });
   input.addEventListener("focus", renderCandidates);
   input.addEventListener("blur", function () { setTimeout(closeCandidates, 120); });
+  // IME変換中はエンター（変換確定）で追加・候補選択を実行しない。
+  // Safariは変換確定のcompositionendがkeydownより先に来ることがあるため、
+  // compositionend直後のkeydownも変換確定として無視する。
+  var composing = false;
+  var justComposedAt = 0;
+  input.addEventListener("compositionstart", function () { composing = true; });
+  input.addEventListener("compositionend", function () {
+    composing = false;
+    justComposedAt = Date.now();
+  });
   input.addEventListener("keydown", function (e) {
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && Date.now() - justComposedAt < 100) return;
     if (e.key === "ArrowDown" && candHits.length) {
       e.preventDefault();
       candActive = Math.min(candActive + 1, candHits.length - 1);
