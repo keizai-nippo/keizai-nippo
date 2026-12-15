@@ -50,35 +50,61 @@
 </header>
 <div id="grid"></div>
 <footer>
-  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。ティッカーはTradingView表記（取引所:銘柄）で入力してください。並び順・銘柄・期間はこのブラウザに保存されます。
+  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。ティッカーはTradingView表記で入力してください（指数はSPXのように取引所接頭辞なしが表示されやすいようです）。並び順・銘柄・期間はこのブラウザに保存されます。
 </footer>
 <script>
 (function () {
+  // 指数・金利は取引所接頭辞付きだと「無効なシンボル」「アクセス拒否」になるため
+  // 接頭辞なし表記にする（2026-12-15 本人実ブラウザ確認。SPX等）。
+  // ドル円・日経先物・200A・金・BTCは接頭辞付きで表示確認済みのためそのまま。
   var DEFAULTS = [
-    ["日経平均", "INDEX:NK225"],
-    ["S&P 500", "SP:SPX"],
+    ["日経平均", "NK225"],
+    ["S&P 500", "SPX"],
     ["ドル円", "FX:USDJPY"],
     ["日経225先物", "OSE:NK2251!"],
     ["日経半導体株ETF", "TSE:200A"],
-    ["ナスダック100", "NASDAQ:NDX"],
-    ["NYダウ", "DJ:DJI"],
-    ["SOX", "PHLX:SOX"],
-    ["VIX", "CBOE:VIX"],
-    ["日本10年金利", "TVC:JP10Y"],
-    ["米10年金利", "TVC:US10Y"],
-    ["米2年金利", "TVC:US02Y"],
+    ["ナスダック100", "NDX"],
+    ["NYダウ", "DJI"],
+    ["SOX", "SOX"],
+    ["VIX", "VIX"],
+    ["日本10年金利", "JP10Y"],
+    ["米10年金利", "US10Y"],
+    ["米2年金利", "US02Y"],
     ["金", "TVC:GOLD"],
     ["ビットコイン", "BITSTAMP:BTCUSD"],
-    ["WTI原油", "NYMEX:CL1!"]
+    ["WTI原油", "CL1!"]
   ];
+  // 旧デフォルトの保存済みリストを新表記へ移行するための対応表
+  var SYMBOL_FIXES = {
+    "INDEX:NK225": "NK225",
+    "SP:SPX": "SPX",
+    "NASDAQ:NDX": "NDX",
+    "DJ:DJI": "DJI",
+    "PHLX:SOX": "SOX",
+    "CBOE:VIX": "VIX",
+    "TVC:JP10Y": "JP10Y",
+    "TVC:US10Y": "US10Y",
+    "TVC:US02Y": "US02Y",
+    "NYMEX:CL1!": "CL1!"
+  };
+  var STATE_VERSION = 2;
   var PERIODS = [["1D", "1日"], ["1M", "1ヶ月"], ["3M", "3ヶ月"], ["12M", "1年"], ["60M", "5年"], ["ALL", "全期間"]];
   var LS_KEY = "tv-monitor2-state";
   var grid = document.getElementById("grid");
 
   var state = load() || {
     items: DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; }),
-    period: "3M"
+    period: "3M",
+    version: STATE_VERSION
   };
+  // 旧バージョンの保存リストは、並び・追加銘柄を保ったまま旧表記だけ新表記に置き換える
+  if (state.version !== STATE_VERSION) {
+    state.items.forEach(function (item) {
+      if (SYMBOL_FIXES[item.symbol]) item.symbol = SYMBOL_FIXES[item.symbol];
+    });
+    state.version = STATE_VERSION;
+    save();
+  }
 
   function load() {
     try {
