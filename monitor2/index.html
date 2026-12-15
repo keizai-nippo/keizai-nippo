@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>マーケットモニター2 | 経済日報</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b0e11; color:#e6e9ec; font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid #232a31; }
+  h1 { font-size:17px; margin:0 8px 0 0; }
+  .sub { font-size:12px; color:#8a94a0; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; }
+  input[type=text] { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 10px; font-size:14px; width:190px; }
+  button { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; }
+  button:hover { border-color:#e8a33d; }
+  button.active { background:#e8a33d; color:#0b0e11; border-color:#e8a33d; font-weight:bold; }
+  .periods { display:flex; gap:4px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:10px; padding:12px; }
+  .card { background:#13171c; border:1px solid #232a31; border-radius:8px; overflow:hidden; }
+  .card-head { display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:13px; }
+  .handle { cursor:grab; color:#8a94a0; touch-action:none; user-select:none; padding:2px 4px; }
+  .handle:active { cursor:grabbing; }
+  .card-label { font-weight:bold; }
+  .card-symbol { color:#8a94a0; font-size:11px; }
+  .del { margin-left:auto; border:none; background:none; color:#8a94a0; font-size:15px; padding:2px 6px; }
+  .del:hover { color:#f23645; border:none; }
+  .widget-slot { height:220px; }
+  .tradingview-widget-container { height:100%; width:100%; }
+  .tradingview-widget-container__widget { height:calc(100% - 18px); width:100%; }
+  .tradingview-widget-copyright { font-size:11px; padding:2px 8px; color:#8a94a0; }
+  .tradingview-widget-copyright a { color:#8a94a0; text-decoration:none; }
+  .placeholder { border:2px dashed #e8a33d; border-radius:8px; min-height:258px; }
+  .dragging { position:fixed; z-index:50; pointer-events:none; box-shadow:0 12px 32px rgba(0,0,0,.6); opacity:.95; margin:0; }
+  footer { padding:4px 16px 20px; font-size:12px; color:#8a94a0; line-height:1.7; }
+  footer a { color:#8a94a0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>マーケットモニター2</h1>
+  <span class="sub">TradingView埋め込み版（検証用）</span>
+  <div class="controls">
+    <div class="periods" id="periods"></div>
+    <input type="text" id="ticker" placeholder="例 NASDAQ:NVDA / TSE:7203">
+    <button id="add">追加</button>
+    <button id="reset">並びリセット</button>
+  </div>
+</header>
+<div id="grid"></div>
+<footer>
+  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。ティッカーはTradingView表記（取引所:銘柄）で入力してください。並び順・銘柄・期間はこのブラウザに保存されます。
+</footer>
+<script>
+(function () {
+  var DEFAULTS = [
+    ["日経平均", "INDEX:NK225"],
+    ["S&P 500", "SP:SPX"],
+    ["ドル円", "FX:USDJPY"],
+    ["日経225先物", "OSE:NK2251!"],
+    ["日経半導体株ETF", "TSE:200A"],
+    ["ナスダック100", "NASDAQ:NDX"],
+    ["NYダウ", "DJ:DJI"],
+    ["SOX", "PHLX:SOX"],
+    ["VIX", "CBOE:VIX"],
+    ["日本10年金利", "TVC:JP10Y"],
+    ["米10年金利", "TVC:US10Y"],
+    ["米2年金利", "TVC:US02Y"],
+    ["金", "TVC:GOLD"],
+    ["ビットコイン", "BITSTAMP:BTCUSD"],
+    ["WTI原油", "NYMEX:CL1!"]
+  ];
+  var PERIODS = [["1D", "1日"], ["1M", "1ヶ月"], ["3M", "3ヶ月"], ["12M", "1年"], ["60M", "5年"], ["ALL", "全期間"]];
+  var LS_KEY = "tv-monitor2-state";
+  var grid = document.getElementById("grid");
+
+  var state = load() || {
+    items: DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; }),
+    period: "3M"
+  };
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !Array.isArray(s.items)) return null;
+      return s;
+    } catch (e) { return null; }
+  }
+  function save() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  // ---- TradingView widget (lazy: build when card nears viewport) ----
+  var observer = ("IntersectionObserver" in window) ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (en.isIntersecting) {
+        buildWidget(en.target);
+        observer.unobserve(en.target);
+      }
+    });
+  }, { rootMargin: "400px" }) : null;
+
+  function buildWidget(card) {
+    var slot = card.querySelector(".widget-slot");
+    if (!slot || card.dataset.built === state.period) return;
+    card.dataset.built = state.period;
+    slot.innerHTML = "";
+    var container = document.createElement("div");
+    container.className = "tradingview-widget-container";
+    var inner = document.createElement("div");
+    inner.className = "tradingview-widget-container__widget";
+    container.appendChild(inner);
+    var copy = document.createElement("div");
+    copy.className = "tradingview-widget-copyright";
+    var a = document.createElement("a");
+    a.href = "https://www.tradingview.com/";
+    a.rel = "noopener nofollow";
+    a.target = "_blank";
+    a.textContent = "TradingView提供";
+    copy.appendChild(a);
+    container.appendChild(copy);
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src = "https://s3.tradingview.com/external-embedding/embed-widget-mini-symbol-overview.js";
+    script.async = true;
+    script.textContent = JSON.stringify({
+      symbol: card.dataset.symbol,
+      width: "100%",
+      height: "100%",
+      locale: "ja",
+      dateRange: state.period,
+      colorTheme: "dark",
+      isTransparent: false,
+      autosize: true,
+      largeChartUrl: ""
+    });
+    container.appendChild(script);
+    slot.appendChild(container);
+  }
+
+  function makeCard(item) {
+    var card = document.createElement("div");
+    card.className = "card";
+    card.dataset.symbol = item.symbol;
+    card.dataset.label = item.label;
+
+    var head = document.createElement("div");
+    head.className = "card-head";
+    var handle = document.createElement("span");
+    handle.className = "handle";
+    handle.textContent = "⠿";
+    handle.title = "ドラッグで並び替え";
+    var label = document.createElement("span");
+    label.className = "card-label";
+    label.textContent = item.label;
+    var sym = document.createElement("span");
+    sym.className = "card-symbol";
+    sym.textContent = item.symbol;
+    var del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "×";
+    del.title = "削除";
+    del.addEventListener("click", function () {
+      card.remove();
+      syncStateFromDom();
+    });
+    head.appendChild(handle);
+    head.appendChild(label);
+    head.appendChild(sym);
+    head.appendChild(del);
+
+    var slot = document.createElement("div");
+    slot.className = "widget-slot";
+
+    card.appendChild(head);
+    card.appendChild(slot);
+    attachDrag(card, handle);
+    if (observer) observer.observe(card); else buildWidget(card);
+    return card;
+  }
+
+  function syncStateFromDom() {
+    state.items = Array.prototype.map.call(grid.querySelectorAll(".card"), function (c) {
+      return { label: c.dataset.label, symbol: c.dataset.symbol };
+    });
+    save();
+  }
+
+  function render() {
+    grid.innerHTML = "";
+    state.items.forEach(function (item) { grid.appendChild(makeCard(item)); });
+    renderPeriods();
+  }
+
+  function renderPeriods() {
+    var box = document.getElementById("periods");
+    box.innerHTML = "";
+    PERIODS.forEach(function (p) {
+      var b = document.createElement("button");
+      b.textContent = p[1];
+      if (p[0] === state.period) b.className = "active";
+      b.addEventListener("click", function () {
+        if (state.period === p[0]) return;
+        state.period = p[0];
+        save();
+        renderPeriods();
+        Array.prototype.forEach.call(grid.querySelectorAll(".card"), function (c) {
+          if (c.dataset.built) buildWidget(c);
+        });
+      });
+      box.appendChild(b);
+    });
+  }
+
+  // ---- Drag reorder: ghost follows cursor, dashed placeholder holds slot ----
+  function attachDrag(card, handle) {
+    handle.addEventListener("pointerdown", function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      var startX = e.clientX, startY = e.clientY;
+      var rect = card.getBoundingClientRect();
+      var offsetX = startX - rect.left, offsetY = startY - rect.top;
+      var dragging = false;
+      var placeholder = document.createElement("div");
+      placeholder.className = "placeholder";
+      var pointerId = e.pointerId;
+
+      function onMove(ev) {
+        if (ev.pointerId !== pointerId) return;
+        if (!dragging) {
+          if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < 4) return;
+          dragging = true;
+          placeholder.style.height = rect.height + "px";
+          grid.insertBefore(placeholder, card);
+          card.classList.add("dragging");
+          card.style.width = rect.width + "px";
+          document.body.appendChild(card);
+        }
+        card.style.left = (ev.clientX - offsetX) + "px";
+        card.style.top = (ev.clientY - offsetY) + "px";
+        // find insertion point
+        var cards = grid.querySelectorAll(".card, .placeholder");
+        var inserted = false;
+        for (var i = 0; i < cards.length; i++) {
+          var el = cards[i];
+          if (el === placeholder) continue;
+          var r = el.getBoundingClientRect();
+          var before = ev.clientY < r.top + r.height / 2 && ev.clientX < r.left + r.width;
+          var sameRowBefore = ev.clientY >= r.top && ev.clientY <= r.bottom && ev.clientX < r.left + r.width / 2;
+          if (before || sameRowBefore) {
+            grid.insertBefore(placeholder, el);
+            inserted = true;
+            break;
+          }
+        }
+        if (!inserted) grid.appendChild(placeholder);
+        // edge auto-scroll
+        if (ev.clientY < 60) window.scrollBy(0, -12);
+        else if (ev.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+      }
+      function finish(cancel) {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("blur", onBlur);
+        if (!dragging) return;
+        card.classList.remove("dragging");
+        card.style.left = card.style.top = card.style.width = "";
+        if (cancel) {
+          // placeholder still sits at original slot only if never moved;
+          // simplest cancel: put card back where placeholder is
+          grid.insertBefore(card, placeholder);
+        } else {
+          grid.insertBefore(card, placeholder);
+        }
+        placeholder.remove();
+        // iframe reloads after DOM move; rebuild to be safe
+        card.dataset.built = "";
+        buildWidget(card);
+        syncStateFromDom();
+      }
+      function onUp(ev) { if (ev.pointerId === pointerId) finish(false); }
+      function onKey(ev) { if (ev.key === "Escape") finish(true); }
+      function onBlur() { finish(true); }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("keydown", onKey);
+      window.addEventListener("blur", onBlur);
+    });
+  }
+
+  // ---- Add / reset ----
+  var input = document.getElementById("ticker");
+  function addTicker() {
+    var v = input.value.trim().toUpperCase();
+    if (!v) return;
+    var item = { label: v, symbol: v };
+    state.items.push(item);
+    save();
+    var card = makeCard(item);
+    grid.appendChild(card);
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.value = "";
+  }
+  document.getElementById("add").addEventListener("click", addTicker);
+  input.addEventListener("keydown", function (e) { if (e.key === "Enter") addTicker(); });
+  document.getElementById("reset").addEventListener("click", function () {
+    state.items = DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; });
+    save();
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
