@@ -197,7 +197,7 @@
     ["古河電気工業", "TSE:5801", "5801 ふるかわ"],
     ["住友電気工業", "TSE:5802", "5802 すみともでんき"]
   ];
-  var STATE_VERSION = 6;
+  var STATE_VERSION = 7;
   var PERIODS = [["1D", "1日"], ["1M", "1ヶ月"], ["3M", "3ヶ月"], ["12M", "1年"], ["60M", "5年"], ["ALL", "全期間"]];
   var LS_KEY = "tv-monitor2-state";
   var grid = document.getElementById("grid");
@@ -209,9 +209,11 @@
   };
   // 旧バージョンの保存リストは、並び・追加銘柄を保ったまま旧表記だけ新表記に置き換える
   if (state.version !== STATE_VERSION) {
-    // 金利は接頭辞を外しても表示できないため除外。200A・ナスダック100も拒否られるため除外（2026-12-15 本人指示）
-    var DROP = { "JP10Y": 1, "US10Y": 1, "US02Y": 1, "TVC:JP10Y": 1, "TVC:US10Y": 1, "TVC:US02Y": 1, "TSE:200A": 1, "200A": 1, "NDX": 1, "NASDAQ:NDX": 1 };
-    state.items = state.items.filter(function (item) { return !DROP[item.symbol]; });
+    if ((state.version || 0) < 6) {
+      // 金利は接頭辞を外しても表示できないため除外。200A・ナスダック100も拒否られるため除外（2026-12-15 本人指示）
+      var DROP = { "JP10Y": 1, "US10Y": 1, "US02Y": 1, "TVC:JP10Y": 1, "TVC:US10Y": 1, "TVC:US02Y": 1, "TSE:200A": 1, "200A": 1, "NDX": 1, "NASDAQ:NDX": 1 };
+      state.items = state.items.filter(function (item) { return !DROP[item.symbol]; });
+    }
     state.items.forEach(function (item) {
       if (SYMBOL_FIXES[item.symbol]) item.symbol = SYMBOL_FIXES[item.symbol];
       // NK225は現物指数ではなくCFD参考値（2026-12-16確認）。保存済みラベルも直す
@@ -222,6 +224,10 @@
         item.label = matched[0];
         item.symbol = matched[1];
       }
+      // ラベルが候補の銘柄名なのにシンボルが食い違う保存分は、候補のシンボルへ戻す
+      // （例: ソフトバンクグループなのにTSE:9934になっている分→TSE:9984。2026-12-16本人報告）
+      var byLabel = CANDIDATES.filter(function (c) { return c[0] === item.label; })[0];
+      if (byLabel && byLabel[1] !== item.symbol) item.symbol = byLabel[1];
     });
     state.version = STATE_VERSION;
     save();
@@ -464,11 +470,18 @@
   function findCandidates(q) {
     var nq = normalize(q);
     if (!nq) return [];
-    return CANDIDATES.filter(function (c) {
+    var hits = CANDIDATES.filter(function (c) {
       return normalize(c[0]).indexOf(nq) >= 0 ||
              normalize(c[1]).indexOf(nq) >= 0 ||
              normalize(c[2]).indexOf(nq) >= 0;
-    }).slice(0, 12);
+    });
+    // コード・ティッカー完全一致を先頭にする（部分一致の別候補がハイライトされ、
+    // Enterで入力がその候補に上書きされるのを防ぐ。2026-12-16本人報告）
+    var exact = matchCandidate(q);
+    if (exact) {
+      hits = [exact].concat(hits.filter(function (c) { return c !== exact; }));
+    }
+    return hits.slice(0, 12);
   }
   function closeCandidates() {
     candBox.className = "";
@@ -541,7 +554,10 @@
   }
   document.getElementById("add").addEventListener("click", addTicker);
   input.addEventListener("input", function () { selected = null; renderCandidates(); });
-  input.addEventListener("focus", renderCandidates);
+  input.addEventListener("focus", function () {
+    if (selected && input.value === selected.symbol) return;
+    renderCandidates();
+  });
   input.addEventListener("blur", function () { setTimeout(closeCandidates, 120); });
   // IME変換中はエンター（変換確定）で追加・候補選択を実行しない。
   // Safariは変換確定のcompositionendがkeydownより先に来ることがあるため、
@@ -565,8 +581,10 @@
       candActive = Math.max(candActive - 1, 0);
       highlightCandidate();
     } else if (e.key === "Enter") {
+      // 入力がコード・ティッカー完全一致なら、ハイライト中候補に上書きせずそのまま追加する
+      // （銘柄名はaddTicker側の照合で付く）
       // 候補が出ていて、入力がまだティッカーそのものではないときは候補選択を優先
-      if (candHits.length && candActive >= 0 && input.value.trim().toUpperCase() !== candHits[candActive][1]) {
+      if (!matchCandidate(input.value) && candHits.length && candActive >= 0 && input.value.trim().toUpperCase() !== candHits[candActive][1]) {
         e.preventDefault();
         chooseCandidate(candActive);
       } else {
