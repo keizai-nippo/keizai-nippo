@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="robots" content="noindex, nofollow">
+<title>マーケットモニター | 経済日報</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b0e11; color:#e6e9ec; font-family:"Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid #232a31; }
+  h1 { font-size:17px; margin:0 8px 0 0; }
+  .sub { font-size:12px; color:#8a94a0; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; }
+  input[type=text] { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 10px; font-size:14px; width:230px; }
+  .ticker-wrap { position:relative; }
+  #candidates { position:absolute; top:calc(100% + 4px); left:0; width:320px; max-height:360px; overflow:auto; background:#171c22; border:1px solid #2b333d; border-radius:8px; box-shadow:0 14px 36px rgba(0,0,0,.55); z-index:60; display:none; }
+  #candidates.open { display:block; }
+  .cand { display:flex; gap:10px; align-items:baseline; width:100%; text-align:left; border:none; border-radius:0; padding:8px 10px; background:none; }
+  .cand:hover, .cand.active { background:#232a31; border:none; }
+  .cand-label { font-size:13px; }
+  .cand-symbol { margin-left:auto; font-size:11px; color:#8a94a0; white-space:nowrap; }
+  .cand-empty { padding:9px 10px; font-size:12px; color:#8a94a0; }
+  button { background:#13171c; color:#e6e9ec; border:1px solid #232a31; border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; }
+  button:hover { border-color:#e8a33d; }
+  button.active { background:#e8a33d; color:#0b0e11; border-color:#e8a33d; font-weight:bold; }
+  .periods { display:flex; gap:4px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:10px; padding:12px; }
+  .card { background:#13171c; border:1px solid #232a31; border-radius:8px; overflow:hidden; }
+  .card-head { display:flex; align-items:center; gap:8px; padding:6px 10px; font-size:13px; }
+  .handle { cursor:grab; color:#8a94a0; touch-action:none; user-select:none; padding:2px 4px; }
+  .handle:active { cursor:grabbing; }
+  .card-label { font-weight:bold; }
+  .card-symbol { color:#8a94a0; font-size:11px; }
+  .del { margin-left:auto; border:none; background:none; color:#8a94a0; font-size:15px; padding:2px 6px; }
+  .del:hover { color:#f23645; border:none; }
+  .widget-slot { height:220px; }
+  .tradingview-widget-container { height:100%; width:100%; }
+  .tradingview-widget-container__widget { height:calc(100% - 18px); width:100%; }
+  .tradingview-widget-copyright { font-size:11px; padding:2px 8px; color:#8a94a0; }
+  .tradingview-widget-copyright a { color:#8a94a0; text-decoration:none; }
+  .placeholder { border:2px dashed #e8a33d; border-radius:8px; min-height:258px; }
+  .dragging { position:fixed; z-index:50; pointer-events:none; box-shadow:0 12px 32px rgba(0,0,0,.6); opacity:.95; margin:0; }
+  footer { padding:4px 16px 20px; font-size:12px; color:#8a94a0; line-height:1.7; }
+  footer a { color:#8a94a0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>マーケットモニター2</h1>
+  <span class="sub">TradingView埋め込み版（検証用）</span>
+  <div class="controls">
+    <div class="periods" id="periods"></div>
+    <div class="ticker-wrap">
+      <input type="text" id="ticker" placeholder="銘柄名・コード・ティッカーで検索" autocomplete="off">
+      <div id="candidates" role="listbox"></div>
+    </div>
+    <button id="add">追加</button>
+    <button id="reset" title="追加した銘柄も含め、デフォルトの銘柄・並びに戻す">全リセット</button>
+  </div>
+</header>
+<div id="grid"></div>
+<footer>
+  チャートはTradingViewのウィジェット埋め込みです。データの遅延・利用条件はTradingViewの規約に従います。銘柄名・証券コード・ティッカーで候補検索できます（候補は自前のよく使う銘柄リストです）。候補にない銘柄はTradingView表記で直接入力してください（指数はSPXのように取引所接頭辞なしが表示されやすいようです）。並び順・銘柄・期間はこのブラウザに保存されます。
+</footer>
+<script>
+(function () {
+  // 指数・金利は取引所接頭辞付きだと「無効なシンボル」「アクセス拒否」になるため
+  // 接頭辞なし表記にする（2026-12-15 本人実ブラウザ確認。SPX等）。
+  // ドル円・日経先物・金・BTCは接頭辞付きで表示確認済みのためそのまま。
+  // 200A・ナスダック100は拒否られるためデフォルトから除外、WTIはUSOIL（2026-12-15 本人確認）。
+  var DEFAULTS = [
+    ["日経225（CFD参考）", "NK225"],
+    ["S&P 500", "SPX"],
+    ["ドル円", "FX:USDJPY"],
+    ["日経225先物", "OSE:NK2251!"],
+    ["NYダウ", "DJI"],
+    ["SOX（SOXX）", "SOXX"],
+    ["VIX", "VIX"],
+    ["金", "TVC:GOLD"],
+    ["ビットコイン", "BITSTAMP:BTCUSD"],
+    ["WTI原油", "USOIL"]
+  ];
+  // 旧デフォルトの保存済みリストを新表記へ移行するための対応表
+  var SYMBOL_FIXES = {
+    "INDEX:NK225": "NK225",
+    "SP:SPX": "SPX",
+    "DJ:DJI": "DJI",
+    "PHLX:SOX": "SOXX",
+    "SOX": "SOXX",
+    "CBOE:VIX": "VIX",
+    "NYMEX:CL1!": "USOIL",
+    "CL1!": "USOIL"
+  };
+
+  // 候補リスト（自前・静的）。TradingViewの検索APIは外部から使えないため、
+  // よく使う銘柄だけを内蔵し、銘柄名・コード・ティッカーで引けるようにする。
+  // 表示できないと本人確認済みのもの（金利・NDX・200A・NIFTY・DXY）は入れない。
+  // 日本個別株も入れない（TSE:付きはアクセス拒否、接頭辞なしはCFD系フィードになるため。2026-12-16本人指示で候補から削除）。
+  // コード直接入力での追加は従来どおり可能（ティッカー表示）。
+  var CANDIDATES = [
+    // 指数・デフォルト
+    ["日経225（CFD参考）", "NK225", "nikkei にっけい 日経平均"],
+    ["S&P 500", "SPX", "sp500 えすあんどぴー"],
+    ["NYダウ", "DJI", "dow だう"],
+    ["SOX（SOXX）", "SOXX", "sox 半導体 はんどうたい"],
+    ["VIX", "VIX", "びっくす きょうふ"],
+    ["日経225先物", "OSE:NK2251!", "nikkei futures さきもの"],
+    // 為替
+    ["ドル円", "FX:USDJPY", "usdjpy どるえん"],
+    ["ユーロ円", "FX:EURJPY", "eurjpy ゆーろえん"],
+    ["ポンド円", "FX:GBPJPY", "gbpjpy ぽんどえん"],
+    ["豪ドル円", "FX:AUDJPY", "audjpy ごうどる"],
+    ["ユーロドル", "FX:EURUSD", "eurusd"],
+    ["ポンドドル", "FX:GBPUSD", "gbpusd"],
+    ["豪ドル米ドル", "FX:AUDUSD", "audusd"],
+    // 商品・暗号資産
+    ["金", "TVC:GOLD", "gold きん"],
+    ["WTI原油", "USOIL", "oil げんゆ"],
+    ["ビットコイン", "BITSTAMP:BTCUSD", "btc びっとこいん"],
+    ["イーサリアム", "BITSTAMP:ETHUSD", "eth いーさ"],
+    ["XRP", "BITSTAMP:XRPUSD", "xrp りっぷる"],
+    ["ソラナ", "BITSTAMP:SOLUSD", "sol そらな"],
+    // 米国ETF
+    ["SPY（S&P500 ETF）", "SPY", "spy"],
+    ["QQQ（ナスダック100 ETF）", "QQQ", "qqq なすだっく"],
+    ["DIA（NYダウ ETF）", "DIA", "dia"],
+    ["IWM（ラッセル2000 ETF）", "IWM", "iwm らっせる"],
+    ["SMH（半導体 ETF）", "SMH", "smh はんどうたい"],
+    ["GLD（金 ETF）", "GLD", "gld きん"],
+    ["TLT（米長期国債 ETF）", "TLT", "tlt さいけん"],
+    // 米国個別株
+    ["Apple", "NASDAQ:AAPL", "aapl あっぷる"],
+    ["Microsoft", "NASDAQ:MSFT", "msft まいくろそふと"],
+    ["NVIDIA", "NASDAQ:NVDA", "nvda えぬびでぃあ"],
+    ["Amazon", "NASDAQ:AMZN", "amzn あまぞん"],
+    ["Alphabet（Google）", "NASDAQ:GOOGL", "googl goog ぐーぐる"],
+    ["Meta", "NASDAQ:META", "meta めた"],
+    ["Tesla", "NASDAQ:TSLA", "tsla てすら"],
+    ["Broadcom", "NASDAQ:AVGO", "avgo ぶろーどこむ"],
+    ["AMD", "NASDAQ:AMD", "amd"],
+    ["Intel", "NASDAQ:INTC", "intc いんてる"],
+    ["Micron", "NASDAQ:MU", "mu まいくろん"],
+    ["Palantir", "NASDAQ:PLTR", "pltr ぱらんてぃあ"],
+    ["Netflix", "NASDAQ:NFLX", "nflx ねっとふりっくす"],
+    ["Salesforce.com", "NYSE:CRM", "crm せーるすふぉーす"],
+    ["JPMorgan", "NYSE:JPM", "jpm"],
+    ["Berkshire Hathaway", "NYSE:BRK.B", "brk ばーくしゃいあ"],
+    ["Exxon Mobil", "NYSE:XOM", "xom えくそん"],
+    ["Walmart", "NASDAQ:WMT", "wmt わるまーと"],
+    ["Costco", "NASDAQ:COST", "cost こすとこ"],
+    ["Eli Lilly", "NYSE:LLY", "lly いーらいりりー"],
+    ["Visa", "NYSE:V", "visa びざ"],
+    ["Mastercard", "NYSE:MA", "mastercard ますたーかーど"],
+    ["TSMC（ADR）", "NYSE:TSM", "tsm tsmc たいわん"],
+    ["ASML（ADR）", "NASDAQ:ASML", "asml"],
+    ["Arm", "NASDAQ:ARM", "arm あーむ"],
+    ["Coinbase", "NASDAQ:COIN", "coin こいんべーす"],
+    ["MicroStrategy", "NASDAQ:MSTR", "mstr"]
+  ];
+  var STATE_VERSION = 8;
+  var PERIODS = [["1D", "1日"], ["1M", "1ヶ月"], ["3M", "3ヶ月"], ["12M", "1年"], ["60M", "5年"], ["ALL", "全期間"]];
+  var LS_KEY = "tv-monitor2-state";
+  var grid = document.getElementById("grid");
+
+  var state = load() || {
+    items: DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; }),
+    period: "3M",
+    version: STATE_VERSION
+  };
+  // 旧バージョンの保存リストは、並び・追加銘柄を保ったまま旧表記だけ新表記に置き換える
+  if (state.version !== STATE_VERSION) {
+    if ((state.version || 0) < 6) {
+      // 金利は接頭辞を外しても表示できないため除外。200A・ナスダック100も拒否られるため除外（2026-12-15 本人指示）
+      var DROP = { "JP10Y": 1, "US10Y": 1, "US02Y": 1, "TVC:JP10Y": 1, "TVC:US10Y": 1, "TVC:US02Y": 1, "TSE:200A": 1, "200A": 1, "NDX": 1, "NASDAQ:NDX": 1 };
+      state.items = state.items.filter(function (item) { return !DROP[item.symbol]; });
+    }
+    state.items.forEach(function (item) {
+      if (SYMBOL_FIXES[item.symbol]) item.symbol = SYMBOL_FIXES[item.symbol];
+      // TSE:付きはアクセス拒否されるため接頭辞なしへ（2026-12-16本人確認）
+      if (item.symbol.indexOf("TSE:") === 0) {
+        item.symbol = item.symbol.slice(4);
+        if (item.label.indexOf("TSE:") === 0) item.label = item.label.slice(4);
+      }
+      // NK225は現物指数ではなくCFD参考値（2026-12-16確認）。保存済みラベルも直す
+      if (item.symbol === "NK225" && item.label === "日経平均") item.label = "日経225（CFD参考）";
+      // ティッカー直接入力で追加済みの分も、候補にあれば銘柄名に直す（例 CRM→Salesforce.com）
+      var matched = matchCandidate(item.symbol);
+      if (matched && (item.label === item.symbol || item.label === item.symbol.split(":").pop())) {
+        item.label = matched[0];
+        item.symbol = matched[1];
+      }
+      // ラベルが候補の銘柄名なのにシンボルが食い違う保存分は、候補のシンボルへ戻す
+      // （例: ソフトバンクグループなのに9934になっている分→9984。2026-12-16本人報告）
+      var byLabel = CANDIDATES.filter(function (c) { return c[0] === item.label; })[0];
+      if (byLabel && byLabel[1] !== item.symbol) item.symbol = byLabel[1];
+    });
+    state.version = STATE_VERSION;
+    save();
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !Array.isArray(s.items)) return null;
+      return s;
+    } catch (e) { return null; }
+  }
+  function save() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  // ---- TradingView widget (lazy: build when card nears viewport) ----
+  var observer = ("IntersectionObserver" in window) ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (en.isIntersecting) {
+        buildWidget(en.target);
+        observer.unobserve(en.target);
+      }
+    });
+  }, { rootMargin: "400px" }) : null;
+
+  function buildWidget(card) {
+    var slot = card.querySelector(".widget-slot");
+    if (!slot || card.dataset.built === state.period) return;
+    card.dataset.built = state.period;
+    slot.innerHTML = "";
+    var container = document.createElement("div");
+    container.className = "tradingview-widget-container";
+    var inner = document.createElement("div");
+    inner.className = "tradingview-widget-container__widget";
+    container.appendChild(inner);
+    var copy = document.createElement("div");
+    copy.className = "tradingview-widget-copyright";
+    var a = document.createElement("a");
+    a.href = "https://www.tradingview.com/";
+    a.rel = "noopener nofollow";
+    a.target = "_blank";
+    a.textContent = "TradingView提供";
+    copy.appendChild(a);
+    container.appendChild(copy);
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src = "https://s3.tradingview.com/external-embedding/embed-widget-mini-symbol-overview.js";
+    script.async = true;
+    script.textContent = JSON.stringify({
+      symbol: card.dataset.symbol,
+      width: "100%",
+      height: "100%",
+      locale: "ja",
+      dateRange: state.period,
+      colorTheme: "dark",
+      isTransparent: false,
+      autosize: true,
+      largeChartUrl: ""
+    });
+    container.appendChild(script);
+    slot.appendChild(container);
+  }
+
+  function makeCard(item) {
+    var card = document.createElement("div");
+    card.className = "card";
+    card.dataset.symbol = item.symbol;
+    card.dataset.label = item.label;
+
+    var head = document.createElement("div");
+    head.className = "card-head";
+    var handle = document.createElement("span");
+    handle.className = "handle";
+    handle.textContent = "⠿";
+    handle.title = "ドラッグで並び替え";
+    var label = document.createElement("span");
+    label.className = "card-label";
+    label.textContent = item.label;
+    var sym = document.createElement("span");
+    sym.className = "card-symbol";
+    sym.textContent = item.symbol;
+    var del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "×";
+    del.title = "削除";
+    del.addEventListener("click", function () {
+      card.remove();
+      syncStateFromDom();
+    });
+    head.appendChild(handle);
+    head.appendChild(label);
+    head.appendChild(sym);
+    head.appendChild(del);
+
+    var slot = document.createElement("div");
+    slot.className = "widget-slot";
+
+    card.appendChild(head);
+    card.appendChild(slot);
+    attachDrag(card, handle);
+    if (observer) observer.observe(card); else buildWidget(card);
+    return card;
+  }
+
+  function syncStateFromDom() {
+    state.items = Array.prototype.map.call(grid.querySelectorAll(".card"), function (c) {
+      return { label: c.dataset.label, symbol: c.dataset.symbol };
+    });
+    save();
+  }
+
+  function render() {
+    grid.innerHTML = "";
+    state.items.forEach(function (item) { grid.appendChild(makeCard(item)); });
+    renderPeriods();
+  }
+
+  function renderPeriods() {
+    var box = document.getElementById("periods");
+    box.innerHTML = "";
+    PERIODS.forEach(function (p) {
+      var b = document.createElement("button");
+      b.textContent = p[1];
+      if (p[0] === state.period) b.className = "active";
+      b.addEventListener("click", function () {
+        if (state.period === p[0]) return;
+        state.period = p[0];
+        save();
+        renderPeriods();
+        Array.prototype.forEach.call(grid.querySelectorAll(".card"), function (c) {
+          if (c.dataset.built) buildWidget(c);
+        });
+      });
+      box.appendChild(b);
+    });
+  }
+
+  // ---- Drag reorder: ghost follows cursor, dashed placeholder holds slot ----
+  function attachDrag(card, handle) {
+    handle.addEventListener("pointerdown", function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      var startX = e.clientX, startY = e.clientY;
+      var rect = card.getBoundingClientRect();
+      var offsetX = startX - rect.left, offsetY = startY - rect.top;
+      var dragging = false;
+      var placeholder = document.createElement("div");
+      placeholder.className = "placeholder";
+      var pointerId = e.pointerId;
+
+      function onMove(ev) {
+        if (ev.pointerId !== pointerId) return;
+        if (!dragging) {
+          if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < 4) return;
+          dragging = true;
+          placeholder.style.height = rect.height + "px";
+          grid.insertBefore(placeholder, card);
+          card.classList.add("dragging");
+          card.style.width = rect.width + "px";
+          document.body.appendChild(card);
+        }
+        card.style.left = (ev.clientX - offsetX) + "px";
+        card.style.top = (ev.clientY - offsetY) + "px";
+        // find insertion point
+        var cards = grid.querySelectorAll(".card, .placeholder");
+        var inserted = false;
+        for (var i = 0; i < cards.length; i++) {
+          var el = cards[i];
+          if (el === placeholder) continue;
+          var r = el.getBoundingClientRect();
+          var before = ev.clientY < r.top + r.height / 2 && ev.clientX < r.left + r.width;
+          var sameRowBefore = ev.clientY >= r.top && ev.clientY <= r.bottom && ev.clientX < r.left + r.width / 2;
+          if (before || sameRowBefore) {
+            grid.insertBefore(placeholder, el);
+            inserted = true;
+            break;
+          }
+        }
+        if (!inserted) grid.appendChild(placeholder);
+        // edge auto-scroll
+        if (ev.clientY < 60) window.scrollBy(0, -12);
+        else if (ev.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+      }
+      function finish(cancel) {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("keydown", onKey);
+        window.removeEventListener("blur", onBlur);
+        if (!dragging) return;
+        card.classList.remove("dragging");
+        card.style.left = card.style.top = card.style.width = "";
+        if (cancel) {
+          // placeholder still sits at original slot only if never moved;
+          // simplest cancel: put card back where placeholder is
+          grid.insertBefore(card, placeholder);
+        } else {
+          grid.insertBefore(card, placeholder);
+        }
+        placeholder.remove();
+        // iframe reloads after DOM move; rebuild to be safe
+        card.dataset.built = "";
+        buildWidget(card);
+        syncStateFromDom();
+      }
+      function onUp(ev) { if (ev.pointerId === pointerId) finish(false); }
+      function onKey(ev) { if (ev.key === "Escape") finish(true); }
+      function onBlur() { finish(true); }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("keydown", onKey);
+      window.addEventListener("blur", onBlur);
+    });
+  }
+
+  // ---- Add / reset + candidate search ----
+  var input = document.getElementById("ticker");
+  var candBox = document.getElementById("candidates");
+  var candHits = [];
+  var candActive = -1;
+  var selected = null; // {label, symbol} chosen from candidates
+
+  function normalize(t) {
+    // カタカナ→ひらがなに寄せて「エヌビディア」でも「えぬびでぃあ」でも引けるようにする
+    return String(t || "").toLowerCase()
+      .replace(/[\u30a1-\u30f6]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0x60); })
+      .replace(/[\s　・（）()]/g, "");
+  }
+  function matchCandidate(v) {
+    var q = String(v || "").trim().toUpperCase();
+    if (!q) return null;
+    // TSE:付き入力は接頭辞なし候補に寄せる（TSE:付き自体はアクセス拒否。2026-12-16）
+    if (q.indexOf("TSE:") === 0) q = q.slice(4);
+    // 完全一致（NYSE:CRM等）を優先し、次に接頭辞なしティッカー（CRM等）で照合する。
+    // 候補リスト内で接頭辞なしティッカーの重複はない（2026-12-16確認、89銘柄）。
+    return CANDIDATES.filter(function (c) { return c[1] === q; })[0] ||
+           CANDIDATES.filter(function (c) { return c[1].split(":").pop() === q; })[0] ||
+           null;
+  }
+  function findCandidates(q) {
+    var nq = normalize(q);
+    if (!nq) return [];
+    var hits = CANDIDATES.filter(function (c) {
+      return normalize(c[0]).indexOf(nq) >= 0 ||
+             normalize(c[1]).indexOf(nq) >= 0 ||
+             normalize(c[2]).indexOf(nq) >= 0;
+    });
+    // コード・ティッカー完全一致を先頭にする（部分一致の別候補がハイライトされ、
+    // Enterで入力がその候補に上書きされるのを防ぐ。2026-12-16本人報告）
+    var exact = matchCandidate(q);
+    if (exact) {
+      hits = [exact].concat(hits.filter(function (c) { return c !== exact; }));
+    }
+    return hits.slice(0, 12);
+  }
+  function closeCandidates() {
+    candBox.className = "";
+    candBox.innerHTML = "";
+    candHits = [];
+    candActive = -1;
+  }
+  function renderCandidates() {
+    candHits = findCandidates(input.value);
+    candActive = candHits.length ? 0 : -1;
+    candBox.innerHTML = "";
+    if (!input.value.trim()) { closeCandidates(); return; }
+    if (!candHits.length) {
+      var empty = document.createElement("div");
+      empty.className = "cand-empty";
+      empty.textContent = "候補なし。そのまま追加するとTradingView表記として扱います";
+      candBox.appendChild(empty);
+    }
+    candHits.forEach(function (c, i) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "cand" + (i === candActive ? " active" : "");
+      var lab = document.createElement("span");
+      lab.className = "cand-label";
+      lab.textContent = c[0];
+      var sym = document.createElement("span");
+      sym.className = "cand-symbol";
+      sym.textContent = c[1];
+      b.appendChild(lab);
+      b.appendChild(sym);
+      b.addEventListener("mousedown", function (e) {
+        e.preventDefault();
+        chooseCandidate(i);
+      });
+      candBox.appendChild(b);
+    });
+    candBox.className = "open";
+  }
+  function highlightCandidate() {
+    Array.prototype.forEach.call(candBox.querySelectorAll(".cand"), function (el, i) {
+      el.className = "cand" + (i === candActive ? " active" : "");
+    });
+  }
+  function chooseCandidate(i) {
+    var c = candHits[i];
+    if (!c) return;
+    selected = { label: c[0], symbol: c[1] };
+    input.value = c[1];
+    closeCandidates();
+    input.focus();
+  }
+  function addTicker() {
+    var v = input.value.trim().toUpperCase();
+    if (!v) return;
+    var item;
+    if (selected && selected.symbol === v) {
+      item = { label: selected.label, symbol: selected.symbol };
+    } else {
+      var matched = matchCandidate(v);
+      if (matched) {
+        item = { label: matched[0], symbol: matched[1] };
+      } else {
+        // 候補外でもTSE:付きは接頭辞を外す（TSE:付きはアクセス拒否。2026-12-16）
+        var bare = v.indexOf("TSE:") === 0 ? v.slice(4) : v;
+        item = { label: bare, symbol: bare };
+      }
+    }
+    state.items.push(item);
+    save();
+    var card = makeCard(item);
+    grid.appendChild(card);
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.value = "";
+    selected = null;
+    closeCandidates();
+  }
+  document.getElementById("add").addEventListener("click", addTicker);
+  input.addEventListener("input", function () { selected = null; renderCandidates(); });
+  input.addEventListener("focus", function () {
+    if (selected && input.value === selected.symbol) return;
+    renderCandidates();
+  });
+  input.addEventListener("blur", function () { setTimeout(closeCandidates, 120); });
+  // IME変換中はエンター（変換確定）で追加・候補選択を実行しない。
+  // Safariは変換確定のcompositionendがkeydownより先に来ることがあるため、
+  // compositionend直後のkeydownも変換確定として無視する。
+  var composing = false;
+  var justComposedAt = 0;
+  input.addEventListener("compositionstart", function () { composing = true; });
+  input.addEventListener("compositionend", function () {
+    composing = false;
+    justComposedAt = Date.now();
+  });
+  input.addEventListener("keydown", function (e) {
+    if (composing || e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && Date.now() - justComposedAt < 100) return;
+    if (e.key === "ArrowDown" && candHits.length) {
+      e.preventDefault();
+      candActive = Math.min(candActive + 1, candHits.length - 1);
+      highlightCandidate();
+    } else if (e.key === "ArrowUp" && candHits.length) {
+      e.preventDefault();
+      candActive = Math.max(candActive - 1, 0);
+      highlightCandidate();
+    } else if (e.key === "Enter") {
+      // 入力がコード・ティッカー完全一致なら、ハイライト中候補に上書きせずそのまま追加する
+      // （銘柄名はaddTicker側の照合で付く）
+      // 候補が出ていて、入力がまだティッカーそのものではないときは候補選択を優先
+      if (!matchCandidate(input.value) && candHits.length && candActive >= 0 && input.value.trim().toUpperCase() !== candHits[candActive][1]) {
+        e.preventDefault();
+        chooseCandidate(candActive);
+      } else {
+        addTicker();
+      }
+    } else if (e.key === "Escape") {
+      closeCandidates();
+    }
+  });
+  document.getElementById("reset").addEventListener("click", function () {
+    state.items = DEFAULTS.map(function (d) { return { label: d[0], symbol: d[1] }; });
+    save();
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
