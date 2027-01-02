@@ -8,9 +8,15 @@
   </url>
   <url>
     <loc>https://keizai.date/articles/</loc>
-    <lastmod>2026-12-27</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://keizai.date/articles/2027-01-02-2027-forecast.html</loc>
+    <lastmod>2027-01-02</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
   </url>
   <url>
     <loc>https://keizai.date/articles/2026-12-27-cuba-rates.html</loc>
